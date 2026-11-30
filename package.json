@@ -1,0 +1,11 @@
+{
+  "name": "@handrail/lease",
+  "version": "1.0.0",
+  "type": "module",
+  "engines": {"node": ">=22"},
+  "exports": {".": {"types": "./dist/index.d.ts", "import": "./dist/index.js"}},
+  "bin": {"handrail-lease": "dist/cli.js"},
+  "files": ["dist"],
+  "scripts": {"build": "tsc -p tsconfig.json", "prepare": "npm run build", "test": "npm run build && node --test tests/*.test.mjs"},
+  "devDependencies": {"@types/node": "22.15.30", "typescript": "5.8.3"}
+}
