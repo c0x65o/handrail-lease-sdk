@@ -22,10 +22,11 @@ handrail-lease exec codex --slots 1 \
 Requires Node 22 or newer and Git. In the image’s npm project, replace FULL_COMMIT_SHA with the selected 40-character revision.
 
 ```sh
-npm install --save-exact '@handrail/lease@git+https://github.com/c0x65o/handrail-lease-sdk.git#FULL_COMMIT_SHA'
+npm pkg set 'dependencies.@handrail/lease=git+https://git@github.com/c0x65o/handrail-lease-sdk.git#FULL_COMMIT_SHA'
+npm install --package-lock-only
 ```
 
-Check in the consuming package.json and package-lock.json. The Docker build copies both, runs `npm ci` and adds the installation’s `node_modules/.bin` to PATH. The SDK compiles as part of npm’s Git dependency preparation. It has zero runtime npm dependencies. Run `npm pack` in the SDK checkout to inspect the distribution.
+The literal username `git` keeps npm 10’s resolved URL on HTTPS. Leave the password absent. Check in the consuming package.json and package-lock.json. The Docker build copies both, runs `npm ci` and adds the installation’s `node_modules/.bin` to PATH. The SDK compiles as part of npm’s Git dependency preparation. It has zero runtime npm dependencies. Run `npm pack` in the SDK checkout to inspect the distribution.
 
 For Python 3.9+ in a virtual environment, pin the same revision in the consuming requirements file:
 
