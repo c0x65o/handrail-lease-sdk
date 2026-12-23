@@ -91,3 +91,16 @@ Python uses the standard library, wire-format field names and explicit renewal. 
 ## Development
 
 Run `npm ci --include=dev` and `npm test` with Node 22 and Python 3 on PATH. Tests launch a loopback gateway and temporary CLI executables.
+
+### Pinned gateway workloads (Node)
+
+Use `await client.workload('review')` to read configured provider, model,
+slot availability, quota windows, retry time and reason without acquiring a
+lease or issuing an inference request. Readiness describes gateway capacity
+only. A provider entitlement requires separate evidence.
+
+Pass `workload`, an explicit provider and an exact model to `client.lease`.
+The gateway chooses the account according to its project policy. The SDK
+requires a matching gateway grant on acquisition and renewal. Stop work on
+`onLost` and release the lease in a finally block. Treat an unavailable
+workload as unavailable even if the general provider pool has capacity.

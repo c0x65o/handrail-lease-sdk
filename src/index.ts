@@ -2,7 +2,22 @@ import { randomUUID } from 'node:crypto'
 
 export const providers = ['codex', 'claude_code', 'grok_build', 'antigravity'] as const
 export type Provider = typeof providers[number]
+export interface WorkloadStatus {
+  workload: string
+  provider: Provider
+  model: string
+  free_slots: number
+  windows: Guidance['usage']
+  retry_at: string | null
+  reason: string | null
+}
+function workloadName(name: string) {
+  if (typeof name !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(name))
+    throw new TypeError('Invalid workload name')
+  return name
+}
 export interface LeaseOptions {
+  workload?: string
   provider: Provider | 'active' | (Provider | 'active')[]
   model?: string | Partial<Record<Provider, string>>
   slots?: number
@@ -19,6 +34,7 @@ export interface Guidance {
   retry_at: string | null
 }
 export interface Grant {
+  workload?: string
   lease_id: string; provider: Provider; model: string; slots_granted: number
   expires_at: string; renew_after: string
   credential: {delivery: 'gateway' | 'direct'; base_url: string; token: string; env: Record<string,string>; cli_config: Partial<Record<Provider,object>>}
@@ -45,7 +61,7 @@ export class ProviderNotAllowedError extends LeaseError {}
 const errors = new Map<string, typeof LeaseError>([
   ['slots_unavailable', SlotsUnavailableError], ['provider_quota_exhausted', ProviderQuotaExhaustedError],
   ['project_budget_exhausted', ProjectBudgetExhaustedError], ['provider_not_allowed', ProviderNotAllowedError],
-  ['model_not_allowed', LeaseError], ['invalid_credential', LeaseError]
+  ['workload_not_allowed', LeaseError], ['workload_unavailable', LeaseError], ['model_not_allowed', LeaseError], ['invalid_credential', LeaseError]
 ])
 function fields({consumerRef, ttlSeconds, ...rest}: Partial<LeaseOptions>) {
   return {...rest, consumer_ref: consumerRef, ttl_seconds: ttlSeconds}
@@ -143,9 +159,46 @@ export function createLeaseClient({url = process.env.HANDRAIL_AGENT_RUNTIME_URL,
     return payload
   }
   return {
+    async workload(name: string) {
+      const result = await request<WorkloadStatus>('/workloads/' + workloadName(name))
+      if (result.workload !== name || !providers.includes(result.provider) ||
+          typeof result.model !== 'string' || !result.model ||
+          !Number.isSafeInteger(result.free_slots) || result.free_slots < 0 ||
+          !Array.isArray(result.windows) ||
+          (result.retry_at !== null && !Number.isFinite(Date.parse(result.retry_at))) ||
+          (result.reason !== null && typeof result.reason !== 'string'))
+        throw new Error('Invalid workload response')
+      return result
+    },
     async lease(options: LeaseOptions, hooks: RenewalHooks = {}) {
-      const grant = await request<Grant>('/leases', fields(options), (options.consumerRef || randomUUID()) + '/lease')
-      return new Lease(grant, request, hooks)
+      const {workload, provider, model} = options
+      const key = (options.consumerRef || randomUUID()) + '/lease'
+      if (workload === undefined)
+        return new Lease(await request<Grant>('/leases', fields(options), key), request, hooks)
+      workloadName(workload)
+      if (typeof provider !== 'string' || provider === 'active' ||
+          typeof model !== 'string' || !model || model === 'auto' ||
+          (options.delivery !== undefined && options.delivery !== 'gateway'))
+        throw new TypeError('Workloads require a specific provider, model and gateway delivery')
+      // Keep the original route even on timer-driven renewal. A previous gateway
+      // which ignores workload must never supply a usable general-pool lease.
+      const pinned: Request = async <T>(path: string, body?: object, idempotencyKey?: string) => {
+        const renew = path.endsWith('/renew')
+        if (!renew && path !== '/leases') return request<T>(path, body, idempotencyKey)
+        const change = body as Partial<LeaseOptions>
+        if ((change.workload !== undefined && change.workload !== workload) ||
+            (change.provider !== undefined && change.provider !== provider) ||
+            (change.model !== undefined && change.model !== model) ||
+            (change.delivery !== undefined && change.delivery !== 'gateway'))
+          throw new TypeError('Cannot change workload route')
+        const grant = await request<Grant>(path, {...body, workload, provider, model, delivery:'gateway'}, idempotencyKey)
+        if (grant.workload !== workload || grant.provider !== provider || grant.model !== model ||
+            grant.credential?.delivery !== 'gateway')
+          throw new LeaseError('workload_not_allowed', 403)
+        return grant as T
+      }
+      const grant = await pinned<Grant>('/leases', fields(options), workload + '/' + key)
+      return new Lease(grant, pinned, hooks)
     },
     providers: () => request<ProviderCatalog>('/providers'),
     capacity: () => request<Record<Provider,Capacity>>('/capacity')

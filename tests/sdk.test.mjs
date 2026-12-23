@@ -24,6 +24,8 @@ async function gateway(t) {
     } else if(mock.failure) {
       res.statusCode=mock.failure.status
       response={code:mock.failure.code,max_slots:2,message:secret}
+    } else if(req.url.startsWith('/v1/workloads/')) {
+      response=mock.status
     } else if(req.url.endsWith('/providers')) {
       response={providers:sdk.providers.map(provider=>({provider,min_cli_version:mock.minimum}))}
     } else if(req.url.endsWith('/renew') && mock.failRenewOnce) {
@@ -32,7 +34,7 @@ async function gateway(t) {
     } else if(/\/(leases|renew)$/.test(req.url)) {
       res.statusCode=req.url.endsWith('/leases')?201:200
       const now=Date.now()
-      response={lease_id:'abc',provider:mock.provider,model:'model-A',slots_granted:1,
+      response={workload:mock.workload,lease_id:'abc',provider:mock.provider,model:'model-A',slots_granted:1,
         expires_at:new Date(now+120000),renew_after:new Date(now+mock.interval),
         credential:{base_url:'http://relay.invalid/v1',token:secret,env:{},delivery: mock.provider==='antigravity'?'direct':'gateway',cli_config:{}}}
     } else if(req.url.endsWith('/abc')) response={state:'active'}
@@ -159,4 +161,32 @@ test('exec redacts credentials split across output chunks',async t=>{
   const {code,stderr}=await run(['dist/cli.js','exec','active','--',process.execPath,'-e',script]).done
   assert.equal(code,0)
   assert.equal(stderr,'[redacted]')
+})
+
+test('workload readiness never creates a lease or sends evidence',async t=>{
+  const g=await gateway(t)
+  g.status={workload:'review',provider:'codex',model:'model-A',free_slots:0,
+    windows:[],reason:'workload_unavailable',retry_at:null}
+  assert.deepEqual(await g.client.workload('review'),g.status)
+  assert.deepEqual(g.calls,[{path:'/v1/workloads/review',body:undefined,key:undefined}])
+  await assert.rejects(g.client.workload('../providers'),TypeError)
+  await assert.rejects(g.client.workload('other'),/Invalid workload response/)
+})
+test('pinned routes reject fallback at acquisition and renewal',async t=>{
+  const g=await gateway(t)
+  const route={workload:'review',provider:'codex',model:'model-A',consumerRef:'c1'}
+  await assert.rejects(g.client.lease(route),sdk.LeaseError)
+  await assert.rejects(g.client.lease({...route,provider:'active'}),TypeError)
+  g.workload='review'
+  let lost=false
+  const lease=await g.client.lease(route,{onLost:()=>{lost=true}})
+  try {
+    assert.equal(g.calls.at(-1).key,'review/c1/lease')
+    await lease.renew()
+    assert.equal(g.calls.at(-1).body.workload,'review')
+    await assert.rejects(lease.renew({workload:'other'}),TypeError)
+    g.provider='claude_code'
+    await assert.rejects(lease.renew(),sdk.LeaseError)
+    assert.equal(lost,true)
+  } finally { await lease.release() }
 })
